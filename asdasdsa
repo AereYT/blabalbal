@@ -1,0 +1,207 @@
+(async () => {
+  const CONFIG = {
+    START_X: 742,
+    START_Y: 1148,
+    PIXELS_PER_LINE: 100,
+    DELAY: 1000,
+    THEME: {
+      primary: '#000000',
+      secondary: '#111111',
+      accent: '#775ce3',
+      text: '#ffffff',
+      highlight: '#775ce3',
+      success: '#00ff00',
+      error: '#ff0000'
+    }
+  };
+
+  const state = {
+    running: false,
+    paintedCount: 0,
+    charges: { count: 0, max: 80, cooldownMs: 30000 },
+    userInfo: null,
+    lastPixel: null,
+    minimized: false,
+    menuOpen: false,
+    language: 'en',
+    autoRefresh: true,
+    pausedForManual: false
+  };
+
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+  const updateUI = (msg, type = 'default') => {
+    const statusEl = document.getElementById('wplace-status');
+    if (statusEl) {
+      statusEl.textContent = msg;
+      statusEl.className = `wplace-status status-${type}`;
+    }
+  };
+
+  const updateStats = () => {
+    document.getElementById('stat-painted')?.textContent = state.paintedCount;
+    document.getElementById('stat-charges')?.textContent = state.charges.count;
+  };
+
+  const waitForSelector = async (selector, interval = 200, timeout = 5000) => {
+    const start = Date.now();
+    while (Date.now() - start < timeout) {
+      const el = document.querySelector(selector);
+      if (el) return el;
+      await sleep(interval);
+    }
+    return null;
+  };
+
+  const fetchAPI = async (url, options = {}) => {
+    try {
+      const res = await fetch(url, { credentials: 'include', ...options });
+      return await res.json();
+    } catch (e) {
+      return null;
+    }
+  };
+
+  const getRandomPosition = () => ({
+    x: Math.floor(Math.random() * CONFIG.PIXELS_PER_LINE),
+    y: Math.floor(Math.random() * CONFIG.PIXELS_PER_LINE)
+  });
+
+  let capturedCaptchaToken = null;
+  const originalFetch = window.fetch;
+  window.fetch = async (url, options = {}) => {
+    if (typeof url === 'string' && url.includes('https://backend.wplace.live/s0/pixel/')) {
+      try {
+        const payload = JSON.parse(options.body || '{}');
+        if (payload.t) {
+          capturedCaptchaToken = payload.t;
+          if (state.pausedForManual) {
+            state.pausedForManual = false;
+            state.running = true;
+            updateUI('🚀 Farm resumed!', 'success');
+            paintLoop();
+          }
+        }
+      } catch {}
+    }
+    return originalFetch(url, options);
+  };
+
+  const paintPixel = async (x, y) => {
+    const randomColor = Math.floor(Math.random() * 31) + 1;
+    const url = `https://backend.wplace.live/s0/pixel/${CONFIG.START_X}/${CONFIG.START_Y}`;
+    const payload = JSON.stringify({ coords: [x, y], colors: [randomColor], t: capturedCaptchaToken });
+    try {
+      const res = await originalFetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+        credentials: 'include',
+        body: payload
+      });
+      if (res.status === 403) {
+        capturedCaptchaToken = null;
+        return 'token_error';
+      }
+      return await res.json();
+    } catch {
+      return null;
+    }
+  };
+
+  const getCharge = async () => {
+    const data = await fetchAPI('https://backend.wplace.live/me');
+    if (data) {
+      state.userInfo = data;
+      state.charges = {
+        count: Math.floor(data.charges.count),
+        max: Math.floor(data.charges.max),
+        cooldownMs: data.charges.cooldownMs
+      };
+    }
+  };
+
+  const paintLoop = async () => {
+    while (state.running) {
+      const { count, cooldownMs } = state.charges;
+      if (count < 1) {
+        updateUI(`⌛ No charges. Waiting ${Math.ceil(cooldownMs / 1000)}s...`, 'status');
+        await sleep(cooldownMs);
+        await getCharge();
+        continue;
+      }
+      const { x, y } = getRandomPosition();
+      const res = await paintPixel(x, y);
+      if (res === 'token_error') {
+        updateUI('❌ CAPTCHA token expired', 'error');
+        state.running = false;
+        return;
+      }
+      if (res?.painted === 1) {
+        state.paintedCount++;
+        state.lastPixel = { x: CONFIG.START_X + x, y: CONFIG.START_Y + y, time: new Date() };
+        state.charges.count--;
+        updateUI('✅ Pixel painted!', 'success');
+      } else {
+        updateUI('❌ Failed to paint', 'error');
+      }
+      updateStats();
+      await sleep(CONFIG.DELAY);
+    }
+  };
+
+  const createUI = () => {
+    if (state.menuOpen) return;
+    state.menuOpen = true;
+
+    const style = document.createElement('style');
+    style.textContent = `
+      .wplace-bot-panel { position: fixed; top:20px; right:20px; width:250px; background:${CONFIG.THEME.primary}; border:1px solid ${CONFIG.THEME.accent}; border-radius:8px; padding:0; box-shadow:0 5px 15px rgba(0,0,0,0.5); font-family:'Segoe UI', Roboto, sans-serif; color:${CONFIG.THEME.text}; z-index:9999; }
+      .wplace-header { padding:12px 15px; background:${CONFIG.THEME.secondary}; color:${CONFIG.THEME.highlight}; font-size:16px; font-weight:600; display:flex; justify-content:space-between; align-items:center; cursor:pointer; }
+      .wplace-content { padding:15px; }
+      .wplace-controls { display:flex; gap:10px; margin-bottom:15px; }
+      .wplace-btn { flex:1; padding:10px; border:none; border-radius:6px; font-weight:600; cursor:pointer; }
+      .wplace-btn-primary { background:${CONFIG.THEME.accent}; color:white; }
+      .wplace-btn-stop { background:${CONFIG.THEME.error}; color:white; }
+      .wplace-stats { background:${CONFIG.THEME.secondary}; padding:12px; border-radius:6px; margin-bottom:15px; }
+      .wplace-stat-item { display:flex; justify-content:space-between; padding:6px 0; font-size:14px; }
+      .wplace-status { padding:8px; border-radius:4px; text-align:center; font-size:13px; background:rgba(255,255,255,0.1); }
+      .status-success { background:rgba(0,255,0,0.1); color:${CONFIG.THEME.success}; }
+      .status-error { background:rgba(255,0,0,0.1); color:${CONFIG.THEME.error}; }
+    `;
+    document.head.appendChild(style);
+
+    const panel = document.createElement('div');
+    panel.className = 'wplace-bot-panel';
+    panel.innerHTML = `
+      <div class="wplace-header">
+        <span>WPlace Bot</span>
+        <button id="toggleBtn">_</button>
+      </div>
+      <div class="wplace-content">
+        <div class="wplace-controls">
+          <button id="startBtn" class="wplace-btn wplace-btn-primary">Start</button>
+          <button id="stopBtn" class="wplace-btn wplace-btn-stop">Stop</button>
+        </div>
+        <div class="wplace-stats">
+          <div class="wplace-stat-item">Painted: <span id="stat-painted">0</span></div>
+          <div class="wplace-stat-item">Charges: <span id="stat-charges">0</span></div>
+        </div>
+        <div id="wplace-status" class="wplace-status">Idle</div>
+      </div>
+    `;
+    document.body.appendChild(panel);
+
+    document.getElementById('startBtn').onclick = () => {
+      state.running = true;
+      paintLoop();
+    };
+    document.getElementById('stopBtn').onclick = () => state.running = false;
+    document.getElementById('toggleBtn').onclick = () => {
+      state.minimized = !state.minimized;
+      panel.querySelector('.wplace-content').style.display = state.minimized ? 'none' : 'block';
+    };
+  };
+
+  await getCharge();
+  createUI();
+})();
